@@ -1,28 +1,33 @@
 package robotarm;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 import javafx.animation.AnimationTimer;
 import javafx.application.Application;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
-import javafx.scene.canvas.Canvas;
-import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.GridPane;
-import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
-import javafx.scene.shape.ArcType;
 import javafx.scene.text.Font;
 import javafx.stage.Stage;
 
-/** Part A: enter q1, q2, a1, a2, draw the arm, and reverse the motion. */
+/**
+ * The main window. Part A (forward kinematics) is the first tab and Part B
+ * (inverse kinematics) is the second. Both move the same arm.
+ */
 public class ForwardKinematicsApp extends Application {
 
-    private static final double SIZE = 600;            // canvas width and height
-    private static final double MOVE_SECONDS = 1.5;    // time for one motion
+    private static final double MOVE_SECONDS = 1.5;    // time for one Part A motion
 
     private final TextField q1Field = new TextField("30");
     private final TextField q2Field = new TextField("45");
@@ -32,7 +37,8 @@ public class ForwardKinematicsApp extends Application {
     private final Button reverseButton = new Button("Reverse");
     private final Label message = new Label();
     private final Label results = new Label();
-    private final Canvas canvas = new Canvas(SIZE, SIZE);
+    private final ArmCanvas canvas = new ArmCanvas();
+    private final InverseKinematicsPanel inversePanel = new InverseKinematicsPanel(this);
 
     private RobotArm2D arm = new RobotArm2D(100, 80);
 
@@ -40,8 +46,9 @@ public class ForwardKinematicsApp extends Application {
     private double q1 = 0;
     private double q2 = 0;
 
-    // Start and end angles of the last motion. Reverse swaps them.
-    private double startQ1, startQ2, endQ1, endQ2;
+    // The {q1, q2} poses of the last motion, in degrees. Reverse plays them backwards.
+    private List<double[]> path = new ArrayList<>();
+    private double secondsPerPose;
 
     private long motionStart;
     private final AnimationTimer timer = new AnimationTimer() {
@@ -50,15 +57,20 @@ public class ForwardKinematicsApp extends Application {
             if (motionStart < 0) {
                 motionStart = now;
             }
-            double t = Math.min(1, (now - motionStart) / (MOVE_SECONDS * 1e9));
-            q1 = startQ1 + (endQ1 - startQ1) * t;
-            q2 = startQ2 + (endQ2 - startQ2) * t;
-            if (t >= 1) {
-                q1 = endQ1;
-                q2 = endQ2;
+            int lastPose = path.size() - 1;
+            double position = (now - motionStart) / (secondsPerPose * 1e9);
+            if (position >= lastPose) {
+                q1 = path.get(lastPose)[0];
+                q2 = path.get(lastPose)[1];
                 stop();
-                moveButton.setDisable(false);
-                reverseButton.setDisable(false);
+                setBusy(false);
+            } else {
+                int i = (int) position;
+                double t = position - i;
+                double[] from = path.get(i);
+                double[] to = path.get(i + 1);
+                q1 = from[0] + (to[0] - from[0]) * t;
+                q2 = from[1] + (to[1] - from[1]) * t;
             }
             refresh();
         }
@@ -70,85 +82,135 @@ public class ForwardKinematicsApp extends Application {
 
     @Override
     public void start(Stage stage) {
-        GridPane inputs = new GridPane();
-        inputs.setHgap(10);
-        inputs.setVgap(8);
-        addRow(inputs, 0, "q1 (degrees)", q1Field);
-        addRow(inputs, 1, "q2 (degrees)", q2Field);
-        addRow(inputs, 2, "a1 (length)", a1Field);
-        addRow(inputs, 3, "a2 (length)", a2Field);
+        GridPane lengths = new GridPane();
+        lengths.setHgap(10);
+        lengths.setVgap(8);
+        addRow(lengths, 0, "a1 (length)", a1Field);
+        addRow(lengths, 1, "a2 (length)", a2Field);
+
+        GridPane angles = new GridPane();
+        angles.setHgap(10);
+        angles.setVgap(8);
+        addRow(angles, 0, "q1 (degrees)", q1Field);
+        addRow(angles, 1, "q2 (degrees)", q2Field);
 
         moveButton.setId("move");
-        moveButton.setDefaultButton(true);
         moveButton.setOnAction(event -> move());
+        q1Field.setOnAction(event -> moveButton.fire()); // Enter key
+        q2Field.setOnAction(event -> moveButton.fire());
         reverseButton.setId("reverse");
         reverseButton.setDisable(true); // nothing to reverse yet
         reverseButton.setOnAction(event -> reverse());
 
+        message.setId("message");
         message.setTextFill(Color.FIREBRICK);
         message.setWrapText(true);
         message.setMinHeight(40);
         results.setFont(Font.font("Monospaced", 13));
 
-        VBox panel = new VBox(12, inputs, new HBox(10, moveButton, reverseButton), message, results);
+        VBox forwardPanel = new VBox(12, angles, moveButton, results);
+        forwardPanel.setPadding(new Insets(12, 0, 0, 0));
+
+        TabPane tabs = new TabPane(
+            new Tab("Forward Kinematics", forwardPanel),
+            new Tab("Inverse Kinematics (GA)", inversePanel));
+        tabs.setId("tabs");
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        VBox.setVgrow(tabs, Priority.ALWAYS);
+
+        VBox panel = new VBox(10, lengths, tabs, reverseButton, message);
         panel.setPadding(new Insets(16));
-        panel.setPrefWidth(350);
+        panel.setPrefWidth(440);
 
         BorderPane root = new BorderPane();
         root.setLeft(panel);
         root.setCenter(canvas);
 
         refresh();
-        stage.setTitle("2-Link SCARA Robot - Forward Kinematics");
+        stage.setTitle("2-Link SCARA Robot - Forward and Inverse Kinematics");
         stage.setScene(new Scene(root));
         stage.setResizable(false);
         stage.show();
     }
 
-    private void addRow(GridPane grid, int row, String text, TextField field) {
+    static void addRow(GridPane grid, int row, String text, TextField field) {
         field.setPrefColumnCount(8);
         grid.addRow(row, new Label(text), field);
     }
 
-    /** Read the inputs, then move from the current pose to the new pose. */
+    /** Part A: read the inputs, then move from the current pose to the new pose. */
     private void move() {
-        double newQ1, newQ2, newA1, newA2;
+        double newQ1, newQ2;
+        RobotArm2D newArm;
         try {
             newQ1 = readAngle("q1", q1Field);
             newQ2 = readAngle("q2", q2Field);
-            newA1 = readLength("a1", a1Field);
-            newA2 = readLength("a2", a2Field);
+            newArm = readArm();
         } catch (IllegalArgumentException error) {
-            message.setText(error.getMessage());
+            showMessage(error.getMessage());
             return;
         }
-        arm = new RobotArm2D(newA1, newA2);
-        animate(q1, q2, newQ1, newQ2);
+        moveThrough(newArm, null, List.of(new double[] {newQ1, newQ2}), MOVE_SECONDS);
+    }
+
+    /**
+     * Moves the arm from its current pose through each {q1, q2} pose, in degrees.
+     * Part A passes the angles typed by the user. Part B passes the GA's angles.
+     */
+    void moveThrough(RobotArm2D newArm, Point2D target, List<double[]> poses, double seconds) {
+        arm = newArm;
+        canvas.setTarget(target);
+        path = new ArrayList<>();
+        path.add(new double[] {q1, q2});
+        path.addAll(poses);
+        secondsPerPose = seconds;
+        play();
     }
 
     /** Play the last motion backwards. */
     private void reverse() {
-        animate(endQ1, endQ2, startQ1, startQ2);
+        Collections.reverse(path);
+        play();
     }
 
-    private void animate(double fromQ1, double fromQ2, double toQ1, double toQ2) {
-        message.setText("");
-        startQ1 = fromQ1;
-        startQ2 = fromQ2;
-        endQ1 = toQ1;
-        endQ2 = toQ2;
-        moveButton.setDisable(true);
-        reverseButton.setDisable(true);
+    private void play() {
+        showMessage("");
+        setBusy(true);
         motionStart = -1;
         timer.start();
     }
 
-    private double readNumber(String name, TextField field) {
+    /** Turns the buttons off while the GA is running or the arm is moving. */
+    void setBusy(boolean busy) {
+        moveButton.setDisable(busy);
+        reverseButton.setDisable(busy || path.isEmpty());
+        inversePanel.setBusy(busy);
+    }
+
+    void showMessage(String text) {
+        message.setText(text);
+    }
+
+    void setLengths(double a1, double a2) {
+        a1Field.setText(String.valueOf(a1));
+        a2Field.setText(String.valueOf(a2));
+    }
+
+    RobotArm2D readArm() {
+        return new RobotArm2D(readLength("a1", a1Field), readLength("a2", a2Field));
+    }
+
+    static double readNumber(String name, TextField field) {
+        double value;
         try {
-            return Double.parseDouble(field.getText().trim());
+            value = Double.parseDouble(field.getText().trim());
         } catch (NumberFormatException error) {
             throw new IllegalArgumentException(name + " must be a number.");
         }
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException(name + " must be a number.");
+        }
+        return value;
     }
 
     private double readAngle(String name, TextField field) {
@@ -179,77 +241,6 @@ public class ForwardKinematicsApp extends Application {
             + String.format("%n%nSecond joint: (%.2f, %.2f)", elbow.getX(), elbow.getY())
             + String.format("%nEnd-effector: (%.2f, %.2f)", tip.getX(), tip.getY())
             + String.format("%nDirection:    %.2f degrees", q1 + q2));
-        draw(elbow, tip);
-    }
-
-    private void draw(Matrix3 elbow, Matrix3 tip) {
-        GraphicsContext g = canvas.getGraphicsContext2D();
-        double centre = SIZE / 2;
-        double scale = (SIZE / 2 - 50) / (arm.getA1() + arm.getA2()); // always fits
-
-        g.setFill(Color.WHITE);
-        g.fillRect(0, 0, SIZE, SIZE);
-
-        // Axes and the furthest reach of the arm
-        g.setLineWidth(1);
-        g.setStroke(Color.LIGHTGRAY);
-        g.strokeLine(0, centre, SIZE, centre);
-        g.strokeLine(centre, 0, centre, SIZE);
-        double reach = (arm.getA1() + arm.getA2()) * scale;
-        g.setLineDashes(4, 6);
-        g.strokeOval(centre - reach, centre - reach, 2 * reach, 2 * reach);
-        g.setLineDashes();
-        g.setFill(Color.GRAY);
-        g.setFont(Font.font(13));
-        g.fillText("x", SIZE - 14, centre - 6);
-        g.fillText("y", centre + 6, 14);
-
-        // Screen y goes down, so y is subtracted to make the robot's y go up
-        double bx = centre + elbow.getX() * scale;
-        double by = centre - elbow.getY() * scale;
-        double cx = centre + tip.getX() * scale;
-        double cy = centre - tip.getY() * scale;
-
-        // Dashed line that extends link 1: q2 is measured from here
-        double dir = Math.toRadians(q1);
-        g.setStroke(Color.GRAY);
-        g.setLineDashes(5, 5);
-        g.strokeLine(bx, by, bx + 60 * Math.cos(dir), by - 60 * Math.sin(dir));
-        g.setLineDashes();
-
-        // Links
-        g.setLineWidth(12);
-        g.setStroke(Color.web("#d9705f"));
-        g.strokeLine(centre, centre, bx, by);
-        g.setStroke(Color.web("#6a63b5"));
-        g.strokeLine(bx, by, cx, cy);
-
-        // Angle arcs
-        g.setLineWidth(2);
-        g.setStroke(Color.BLACK);
-        g.strokeArc(centre - 38, centre - 38, 76, 76, 0, q1, ArcType.OPEN);
-        g.strokeArc(bx - 38, by - 38, 76, 76, q1, q2, ArcType.OPEN);
-        g.setFill(Color.BLACK);
-        angleLabel(g, "q1", centre, centre, q1 / 2);
-        angleLabel(g, "q2", bx, by, q1 + q2 / 2);
-
-        // Joints and end-effector
-        dot(g, centre, centre, Color.BLACK);
-        dot(g, bx, by, Color.BLACK);
-        dot(g, cx, cy, Color.web("#1f8a4c"));
-        g.setFill(Color.BLACK);
-        g.fillText("{A}", centre - 30, centre + 22);
-        g.fillText("{B}", bx + 10, by + 22);
-        g.fillText("{C}", cx + 12, cy - 10);
-    }
-
-    private void angleLabel(GraphicsContext g, String text, double x, double y, double degrees) {
-        double angle = Math.toRadians(degrees);
-        g.fillText(text, x + 54 * Math.cos(angle) - 7, y - 54 * Math.sin(angle) + 5);
-    }
-
-    private void dot(GraphicsContext g, double x, double y, Color colour) {
-        g.setFill(colour);
-        g.fillOval(x - 8, y - 8, 16, 16);
+        canvas.draw(arm, q1, q2);
     }
 }
